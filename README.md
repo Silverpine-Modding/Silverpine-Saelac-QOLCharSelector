@@ -8,10 +8,18 @@ search field filters character names as you type.
 
 Created by **Saelac and ChatGPT**.
 
-**Current version:** 1.0.1
+**Current version:** 1.0.2
 
-Version 1.0.1 safely handles custom Player Character fields being removed at
-runtime, including QOLNPCSelector SILC enable/disable operations.
+Version 1.0.2 refreshes the list after a character is edited, including when
+saving replaces a character without changing the total count. Names, sprites,
+search results, and selection targets update from the live selector. Clicking
+a row uses the character's current position, so reordering or removing entries
+cannot redirect a stale row to a different character.
+
+The active search is preserved during refresh. In-place name and sprite
+changes are checked every quarter second; normal character load/unload events
+request a check on the next frame. This also handles QOLNPCSelector SILC
+enable/disable operations.
 
 ## Requirements
 

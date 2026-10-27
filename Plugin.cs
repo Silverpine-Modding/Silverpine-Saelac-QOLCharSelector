@@ -20,7 +20,7 @@ public sealed class Plugin : BaseUnityPlugin
     public const string PluginGuid =
         "renegadex.silverpine.qolcharselector";
     public const string PluginName = "QOLCharSelector";
-    public const string PluginVersion = "1.0.1";
+    public const string PluginVersion = "1.0.2";
     public const string ModdingToolsGuid =
         "Saelac.Silverpine.ModdingTools";
     public const string ModdingToolsVersion = "1.9.3";
@@ -87,6 +87,7 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
     private const float RowHeight = 62f;
     private const float RowSpacing = 5f;
     private const float ScrollbarWidth = 14f;
+    private const float RosterCheckInterval = 0.25f;
 
     private static readonly Color PanelColor =
         new(0.055f, 0.045f, 0.035f, 0.96f);
@@ -100,13 +101,17 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
     private sealed class CharacterRow
     {
         internal CharacterField Character = null!;
+        internal int SelectorIndex;
         internal Button Button = null!;
+        internal Image Icon = null!;
         internal Image SelectionBar = null!;
         internal TextMeshProUGUI Label = null!;
         internal Color NormalTextColor;
     }
 
     private readonly List<CharacterRow> rows = new();
+    private readonly Dictionary<string, Sprite?> builtInSprites =
+        new(StringComparer.Ordinal);
 
     private MainMenuUI mainMenu = null!;
     private SwitchSelectionUI selector = null!;
@@ -122,6 +127,8 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
     private GameObject? knownSelection;
     private bool initialized;
     private bool scrollToSelection;
+    private bool rosterCheckRequested;
+    private float nextRosterCheck;
 
     internal void Initialize(MainMenuUI menu)
     {
@@ -466,8 +473,19 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
         if (!initialized || selector == null)
             return;
 
-        if (knownChildCount != selector.transform.childCount)
-            RebuildRows();
+        // Editing unloads and recreates a CharacterField in the same frame:
+        // the final child count can be unchanged. Selection events request a
+        // check after that synchronous operation completes. Also check for
+        // in-place name/sprite changes made without a selection event.
+        if (rosterCheckRequested
+            || knownChildCount != selector.transform.childCount
+            || Time.unscaledTime >= nextRosterCheck)
+        {
+            rosterCheckRequested = false;
+            nextRosterCheck = Time.unscaledTime + RosterCheckInterval;
+            if (!RowsMatchSelector())
+                RebuildRows();
+        }
 
         GameObject? selection = selector.GetSelected();
         if (selection != knownSelection)
@@ -480,11 +498,48 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
         EnsureSelectedRowVisible();
     }
 
+    private bool RowsMatchSelector()
+    {
+        if (knownChildCount != selector.transform.childCount)
+            return false;
+
+        int rowIndex = 0;
+        for (int index = 0; index < selector.transform.childCount; index++)
+        {
+            CharacterField? character = selector.transform
+                .GetChild(index)
+                .GetComponent<CharacterField>();
+            if (character == null)
+                continue;
+
+            if (rowIndex >= rows.Count)
+                return false;
+
+            CharacterRow row = rows[rowIndex++];
+            if (character != row.Character
+                || index != row.SelectorIndex
+                || GetCharacterName(character) != row.Label.text
+                || ResolveSmallSprite(character) != row.Icon.sprite)
+            {
+                return false;
+            }
+        }
+
+        return rowIndex == rows.Count;
+    }
+
+    private void OnEnable()
+    {
+        rosterCheckRequested = true;
+    }
+
     private void RebuildRows()
     {
         if (content == null)
             return;
 
+        bool firstBuild = knownChildCount < 0;
+        Vector2 scrollPosition = content.anchoredPosition;
         foreach (Transform child in content.Cast<Transform>().ToArray())
         {
             child.gameObject.SetActive(false);
@@ -502,22 +557,25 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
         }
 
         knownChildCount = selector.transform.childCount;
-        LayoutRebuilder.ForceRebuildLayoutImmediate(content);
         ApplySearchFilter(resetScroll: false);
-        OnSelectionChanged();
+        content.anchoredPosition = scrollPosition;
+        ClampScrollPosition();
+        RefreshSelection(revealSelection: firstBuild);
     }
+
+    private static string GetCharacterName(CharacterField character) =>
+        string.IsNullOrWhiteSpace(character.defaultCharacterName)
+            ? character.gameObject.name.Replace("Field", "")
+            : character.defaultCharacterName.Trim();
 
     private void CreateRow(CharacterField character, int selectorIndex)
     {
-        string name = string.IsNullOrWhiteSpace(character.defaultCharacterName)
-            ? character.gameObject.name.Replace("Field", "")
-            : character.defaultCharacterName.Trim();
-        int capturedIndex = selectorIndex;
+        string name = GetCharacterName(character);
         Button rowButton = ModUi.CloneButton(
             buttonTemplate,
             content,
             name,
-            () => SelectCharacter(capturedIndex),
+            () => SelectCharacter(character),
             RowHeight);
         rowButton.name = "Character " + name;
 
@@ -563,6 +621,7 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
         iconObject.transform.SetSiblingIndex(1);
         Image icon = iconObject.GetComponent<Image>();
         icon.sprite = ResolveSmallSprite(character);
+        icon.enabled = icon.sprite != null;
         icon.preserveAspect = true;
         icon.raycastTarget = false;
         LayoutElement iconLayout = iconObject.GetComponent<LayoutElement>();
@@ -592,14 +651,16 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
         rows.Add(new CharacterRow
         {
             Character = character,
+            SelectorIndex = selectorIndex,
             Button = rowButton,
+            Icon = icon,
             SelectionBar = selectionBar,
             Label = label,
             NormalTextColor = label.color
         });
     }
 
-    private static Sprite? ResolveSmallSprite(CharacterField character)
+    private Sprite? ResolveSmallSprite(CharacterField character)
     {
         string name = character.defaultCharacterName;
         if (!string.IsNullOrWhiteSpace(name)
@@ -611,20 +672,38 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
             return definition.assets.smallSprite;
         }
 
-        Sprite? sprite = string.IsNullOrWhiteSpace(name)
-            ? null
-            : Resources.Load<Sprite>(
-                "Sprites/Player/sprite_player_"
-                + name.ToLowerInvariant()
-                + "_small");
+        Sprite? sprite = null;
+        if (!character.customCharacter && !string.IsNullOrWhiteSpace(name))
+        {
+            string resourceName = name.ToLowerInvariant();
+            // The periodic roster check must not load every built-in asset
+            // repeatedly. Custom sprites are always read from live data.
+            if (!builtInSprites.TryGetValue(resourceName, out sprite))
+            {
+                sprite = Resources.Load<Sprite>(
+                    "Sprites/Player/sprite_player_" + resourceName + "_small");
+                builtInSprites.Add(resourceName, sprite);
+            }
+        }
         return sprite ?? character.transform
             .Find("CharacterSprite")
             ?.GetComponent<Image>()
             ?.sprite;
     }
 
-    private void SelectCharacter(int index)
+    private void SelectCharacter(CharacterField character)
     {
+        // Resolve the live index when clicked. A save can replace/reorder the
+        // selector's children before LateUpdate has rebuilt the visible rows.
+        rosterCheckRequested = true;
+        if (selector == null
+            || character == null
+            || character.transform.parent != selector.transform)
+        {
+            return;
+        }
+
+        int index = character.transform.GetSiblingIndex();
         if (index < 0 || index >= selector.transform.childCount)
             return;
         selector.SetIndex(index);
@@ -665,7 +744,13 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
 
     private void OnSelectionChanged()
     {
-        if (!initialized && rows.Count == 0)
+        rosterCheckRequested = true;
+        RefreshSelection(revealSelection: true);
+    }
+
+    private void RefreshSelection(bool revealSelection)
+    {
+        if (!initialized || selector == null)
             return;
 
         knownSelection = selector.GetSelected();
@@ -685,7 +770,20 @@ internal sealed class CharacterSelectionListController : MonoBehaviour
                 ? SelectedColor
                 : row.NormalTextColor;
         }
-        scrollToSelection = knownSelection != null;
+        if (revealSelection && knownSelection != null)
+            scrollToSelection = true;
+    }
+
+    private void ClampScrollPosition()
+    {
+        Vector2 position = content.anchoredPosition;
+        position.x = 0f;
+        position.y = Mathf.Clamp(
+            position.y,
+            0f,
+            Mathf.Max(0f, content.rect.height - viewport.rect.height));
+        content.anchoredPosition = position;
+        scrollRect.StopMovement();
     }
 
     private void EnsureSelectedRowVisible()
