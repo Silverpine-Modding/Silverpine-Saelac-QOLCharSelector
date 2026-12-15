@@ -2,24 +2,26 @@
 
 Silverpine 1.7.3 BepInEx plugin that adds a scrollable list of every built-in
 and custom player character to the left of the start-screen character
-selector. Each row shows the character's small world sprite and name; clicking
+selector. Each row shows the character's small world sprite and name. Clicking
 a row selects the same character as the original arrow controls. A native
 search field filters character names as you type.
 
 Created by **Saelac and ChatGPT**.
 
-**Current version:** 1.0.2
+**Current version** 1.0.3
 
-Version 1.0.2 refreshes the list after a character is edited, including when
-saving replaces a character without changing the total count. Names, sprites,
-search results, and selection targets update from the live selector. Clicking
-a row uses the character's current position, so reordering or removing entries
-cannot redirect a stale row to a different character.
+The list opens with character creation and reuses a small set of row buttons
+as you scroll. Search ignores case and leading or trailing spaces. Typing a
+new filter starts at the first result. The native arrow controls reveal the
+selected character whenever it matches the filter. Clicking the selected
+row again preserves a player name you have typed.
 
-The active search is preserved during refresh. In-place name and sprite
-changes are checked every quarter second; normal character load/unload events
-request a check on the next frame. This also handles QOLNPCSelector SILC
-enable/disable operations.
+Saving an edit keeps your search and scroll position, even when a replacement
+has the same name or the roster stays the same size. While the list is open,
+it processes additions, removals and reordering together at the end of the
+frame. It also checks for in-place name and visible sprite changes every
+quarter second. Custom characters without a small sprite use their downward
+facing sprite when available.
 
 ## Requirements
 
@@ -38,11 +40,22 @@ Place `QOLCharSelector.dll` under
 The Harmony attachment hook is installed once and intentionally remains active
 for the process lifetime. Silverpine destroys the initial BepInEx plugin host
 during its menu-to-game bootstrap transition, so that host's `OnDestroy` does
-not unpatch Harmony. The scene-local list component still unsubscribes from the
-selector event when the character-creation UI is destroyed.
+not unpatch Harmony. A scene-local controller watches the native selector's
+children. It releases roster and sprite references while hidden and removes
+the panel and its listeners when the controller is destroyed.
 
 ## Building
 
 Build `QOLCharSelector.csproj` in Release. It targets
 `netstandard2.1` and references the local Silverpine, BepInEx, Unity,
 TextMeshPro, and Modding Tools assemblies.
+
+## Runtime checks
+
+The optional project in `Tests` is excluded from the plugin build. It exercises
+the actual game menu using the example character and 100 temporary definitions.
+Run `Tests/Run-RuntimeChecks.ps1` from a development checkout under
+`Plugin Development`. It requires the sibling QuitToMainMenu test isolation
+project. The script uses a separate game copy with redirected save storage
+and writes a report to the game root's `artifacts` folder. Never install the
+test DLL or isolation patcher in the live game.
